@@ -11,7 +11,9 @@ import math
 import os
 import random
 import sys
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -36,6 +38,50 @@ class NormalizeTests(unittest.TestCase):
     def test_arabic(self):
         self.assertEqual(text.normalize("المحطة المركزية"), "المحطه المركزيه")
         self.assertEqual(text.normalize("أُمّ"), "ام")
+
+
+class SourceRowsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_short_rows_have_empty_strings_and_extra_columns_are_ignored(self):
+        from zuzdata.build import Source
+        table = self.root / "translations.txt"
+        table.write_text('trans_id,lang,translation\nשלום\nשלום,EN,"Hello, world",extra\n', encoding="utf-8-sig")
+        self.assertEqual(list(Source(self.root).rows(table.name)), [
+            {"trans_id": "שלום", "lang": "", "translation": ""},
+            {"trans_id": "שלום", "lang": "EN", "translation": "Hello, world"},
+        ])
+
+    def test_incomplete_translations_cannot_erase_a_valid_name(self):
+        from zuzdata.build import Source, read_translations
+        path = self.root / "gtfs.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("feed/translations.txt", "trans_id,lang,translation\n"
+                       "שלום,en,Hello\nשלום\nשלום,EN\n,EN,No key\nשלום,,No language\n"
+                       "שלום,EN,   \nשלום,ar,مرحبا\n")
+        source = Source(path)
+        self.addCleanup(source.zip.close)
+        names, skipped = read_translations(source)
+        self.assertEqual(names, {"שלום": {"EN": "Hello", "AR": "مرحبا"}})
+        self.assertEqual(skipped, 5)
+
+    def test_truncated_required_fields_still_fail(self):
+        from zuzdata.build import Source
+        table = self.root / "trips.txt"
+        table.write_text("route_id,service_id,trip_id,trip_headsign\n1,2\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"trips\.txt:2.*trip_id"):
+            list(Source(self.root).rows(table.name, required=("trip_id",)))
+
+    def test_optional_trailing_field_can_be_absent(self):
+        from zuzdata.build import Source
+        table = self.root / "trips.txt"
+        table.write_text("trip_id,trip_headsign,wheelchair_accessible\n42,Central\n", encoding="utf-8")
+        self.assertEqual(list(Source(self.root).rows(table.name, required=("trip_id",))), [
+            {"trip_id": "42", "trip_headsign": "Central", "wheelchair_accessible": ""},
+        ])
 
 
 class ServiceWindowTests(unittest.TestCase):

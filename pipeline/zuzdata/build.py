@@ -49,9 +49,18 @@ class Source:
             return io.TextIOWrapper(self.zip.open(member), encoding="utf-8-sig", newline="")
         return open(os.path.join(self.path, name), encoding="utf-8-sig", newline="")
 
-    def rows(self, name):
+    def rows(self, name, *, required=()):
+        """Return only named columns, using the GTFS empty field for omitted optional values."""
         with self.open(name) as f:
-            yield from csv.DictReader(f)
+            reader = csv.DictReader(f)
+            for row in reader:
+                row.pop(None, None)  # Extra columns have no header.
+                if None in row.values():
+                    for key in required:
+                        if row[key] is None:
+                            raise ValueError(f"{name}:{reader.line_num}: missing {key}")
+                    row = {key: value or "" for key, value in row.items()}
+                yield row
 
     def feed_date(self):
         """When the feed was published: calendar.txt's timestamp (zip entry or file mtime)."""
@@ -158,23 +167,37 @@ def service_window(calendar_rows, feed_date):
     return start, min((latest - start).days + 1, MAX_DAYS)
 
 
+def read_translations(src):
+    """Index optional translations by Hebrew string (legacy Google format)."""
+    tr = collections.defaultdict(dict)
+    skipped = 0
+    for row in src.rows("translations.txt"):
+        key, lang, value = row["trans_id"], row["lang"], row["translation"]
+        # A truncated duplicate must not replace an earlier name with an empty string.
+        if not key.strip() or not lang.strip() or not value.strip():
+            skipped += 1
+            continue
+        tr[key][lang.upper()] = value
+    return tr, skipped
+
+
 def build(gtfs_path, out_dir, palette_path, shapes_enabled=True, feed_date=None):
     t0 = time.time()
     src = Source(gtfs_path)
     pool = StringPool()
     stats = {}
 
-    # Translations are keyed by the Hebrew string (legacy Google format).
-    tr = collections.defaultdict(dict)
-    for row in src.rows("translations.txt"):
-        tr[row["trans_id"]][row["lang"].upper()] = row["translation"]
+    tr, skipped = read_translations(src)
+    stats["translations_skipped"] = skipped
+    if skipped:
+        log(f"translations: skipped {skipped} incomplete rows")
 
     def names(he):
         t = tr.get(he, {})
         return pool.add(display_he(he)), pool.add(t.get("EN", "")), pool.add(t.get("AR", ""))
 
     # --- Agencies
-    agencies = list(src.rows("agency.txt"))
+    agencies = list(src.rows("agency.txt", required=("agency_id", "agency_name")))
     agency_index = {a["agency_id"]: i for i, a in enumerate(agencies)}
     agency_rec = np.zeros(len(agencies), dtype=[("gtfsId", "<u4"), ("nameHe", "<u4"), ("nameEn", "<u4"), ("nameAr", "<u4")])
     for i, a in enumerate(agencies):
@@ -182,7 +205,7 @@ def build(gtfs_path, out_dir, palette_path, shapes_enabled=True, feed_date=None)
         agency_rec[i] = (int(a["agency_id"]), he, en, ar)
 
     # --- Stops, ordered spatially so neighbours sit close in memory during routing.
-    raw_stops = list(src.rows("stops.txt"))
+    raw_stops = list(src.rows("stops.txt", required=("stop_id", "stop_name", "stop_lat", "stop_lon")))
     lat = np.array([round(float(s["stop_lat"]) * 1e6) for s in raw_stops], dtype=np.int64)
     lon = np.array([round(float(s["stop_lon"]) * 1e6) for s in raw_stops], dtype=np.int64)
     cell = ((lat - lat.min()) // geo.GRID_CELL_E6) * 10_000 + (lon - lon.min()) // geo.GRID_CELL_E6
@@ -212,7 +235,7 @@ def build(gtfs_path, out_dir, palette_path, shapes_enabled=True, feed_date=None)
 
     # --- Routes
     palette = load_palette(palette_path)
-    raw_routes = list(src.rows("routes.txt"))
+    raw_routes = list(src.rows("routes.txt", required=("route_id", "agency_id", "route_type")))
     route_index = {r["route_id"]: i for i, r in enumerate(raw_routes)}
     route_dtype = np.dtype([("gtfsId", "<u4"), ("agency", "<u2"), ("mode", "u1"), ("flags", "u1"), ("color", "<u4"),
                             ("shortName", "<u4"), ("longName", "<u4"), ("desc", "<u4")])
@@ -222,10 +245,10 @@ def build(gtfs_path, out_dir, palette_path, shapes_enabled=True, feed_date=None)
                         pool.add(r["route_short_name"]), pool.add(display_he(r["route_long_name"])), pool.add(r["route_desc"]))
 
     # --- Services: calendar rows -> distinct day bitsets over the feed's validity.
-    cal = list(src.rows("calendar.txt"))
+    weekday_cols = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    cal = list(src.rows("calendar.txt", required=("service_id", "start_date", "end_date", *weekday_cols)))
     start, day_count = service_window(cal, feed_date or src.feed_date())
     end = start + dt.timedelta(days=day_count - 1)
-    weekday_cols = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
     bits_index, bitsets, service_of = {}, [], {}
     for c in cal:
         a, b = ymd(c["start_date"]), ymd(c["end_date"])
@@ -278,7 +301,7 @@ def build(gtfs_path, out_dir, palette_path, shapes_enabled=True, feed_date=None)
 
     trip_meta = {}
     skipped_on_demand = 0
-    for t in src.rows("trips.txt"):
+    for t in src.rows("trips.txt", required=("route_id", "service_id", "trip_id")):
         r = route_index.get(t["route_id"])
         svc = service_of.get(t["service_id"])
         if r is None or svc is None:

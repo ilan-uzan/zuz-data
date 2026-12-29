@@ -39,6 +39,7 @@ Each release carries three assets:
 - `url` is the absolute, tag-pinned download URL of each file (added by [`scripts/finalize_manifest.py`](../scripts/finalize_manifest.py)). Clients should use it rather than a URL relative to `releases/latest`, which can move to a newer release between two requests.
 - Clients check `bytes` and the compressed `sha256` before decompressing, and `rawBytes` and `rawSha256` after.
 - `feedSha256` is the sha256 of the GTFS zip the release was built from. The nightly job skips publishing when the feed has not changed.
+- `stats.translations_skipped` counts rows in `translations.txt` with a missing or blank name, language or translation. The build logs a nonzero count. A skipped row leaves any earlier translation of the same name in place.
 
 ## Container format (`ZUZT`, schema 1)
 
