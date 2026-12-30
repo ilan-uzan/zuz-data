@@ -68,6 +68,23 @@ class SourceRowsTests(unittest.TestCase):
         self.assertEqual(names, {"שלום": {"EN": "Hello", "AR": "مرحبا"}})
         self.assertEqual(skipped, 5)
 
+    def test_translation_padding_is_trimmed_except_in_the_source_name(self):
+        from zuzdata.build import Source, read_translations
+        table = self.root / "translations.txt"
+        table.write_text("trans_id,lang,translation\n שלום , en , Hello \nשלום,EN,Peace\n", encoding="utf-8")
+        names, skipped = read_translations(Source(self.root))
+        self.assertEqual(names, {" שלום ": {"EN": "Hello"}, "שלום": {"EN": "Peace"}})
+        self.assertEqual(skipped, 0)
+
+    def test_missing_required_columns_are_reported_before_reading_rows(self):
+        from zuzdata.build import Source
+        table = self.root / "agency.txt"
+        for body in ("", "agency_url\n", "agency_url\nurl\n", "agency_url,agency_lang\nurl\n"):
+            with self.subTest(body=body):
+                table.write_text(body, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, r"agency\.txt: .*agency_id, agency_name"):
+                    list(Source(self.root).rows(table.name, required=("agency_id", "agency_name")))
+
     def test_truncated_required_fields_still_fail(self):
         from zuzdata.build import Source
         table = self.root / "trips.txt"

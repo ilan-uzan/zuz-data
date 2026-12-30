@@ -53,6 +53,10 @@ class Source:
         """Return only named columns, using the GTFS empty field for omitted optional values."""
         with self.open(name) as f:
             reader = csv.DictReader(f)
+            header = reader.fieldnames or ()
+            missing = [key for key in required if key not in header]
+            if missing:
+                raise ValueError(f"{name}: missing column(s) {', '.join(missing)}")
             for row in reader:
                 row.pop(None, None)  # Extra columns have no header.
                 if None in row.values():
@@ -172,12 +176,14 @@ def read_translations(src):
     tr = collections.defaultdict(dict)
     skipped = 0
     for row in src.rows("translations.txt"):
-        key, lang, value = row["trans_id"], row["lang"], row["translation"]
+        key = row["trans_id"]  # Match the original name exactly, including whitespace.
+        lang = row["lang"].strip().upper()
+        value = row["translation"].strip()
         # A truncated duplicate must not replace an earlier name with an empty string.
-        if not key.strip() or not lang.strip() or not value.strip():
+        if not key.strip() or not lang or not value:
             skipped += 1
             continue
-        tr[key][lang.upper()] = value
+        tr[key][lang] = value
     return tr, skipped
 
 
