@@ -49,8 +49,12 @@ class Source:
             return io.TextIOWrapper(self.zip.open(member), encoding="utf-8-sig", newline="")
         return open(os.path.join(self.path, name), encoding="utf-8-sig", newline="")
 
-    def rows(self, name, *, required=()):
-        """Return only named columns, using the GTFS empty field for omitted optional values."""
+    def rows(self, name, *, required=(), allow_short_rows=False):
+        """Yield the columns present in the header, filling missing trailing values with "".
+
+        Required columns must appear in the header. Each row must reach them too,
+        unless the caller handles short rows itself.
+        """
         with self.open(name) as f:
             reader = csv.DictReader(f)
             header = reader.fieldnames or ()
@@ -61,7 +65,7 @@ class Source:
                 row.pop(None, None)  # Extra columns have no header.
                 if None in row.values():
                     for key in required:
-                        if row[key] is None:
+                        if not allow_short_rows and row[key] is None:
                             raise ValueError(f"{name}:{reader.line_num}: missing {key}")
                     row = {key: value or "" for key, value in row.items()}
                 yield row
@@ -175,8 +179,11 @@ def read_translations(src):
     """Index optional translations by Hebrew string (legacy Google format)."""
     tr = collections.defaultdict(dict)
     skipped = 0
-    for row in src.rows("translations.txt"):
-        key = row["trans_id"]  # Match the original name exactly, including whitespace.
+    fields = ("trans_id", "lang", "translation")
+    for row in src.rows("translations.txt", required=fields, allow_short_rows=True):
+        # Stops and agencies match verbatim. Cities and headsign parts are stripped,
+        # so a padded key alone cannot translate those lookups.
+        key = row["trans_id"]
         lang = row["lang"].strip().upper()
         value = row["translation"].strip()
         # A truncated duplicate must not replace an earlier name with an empty string.

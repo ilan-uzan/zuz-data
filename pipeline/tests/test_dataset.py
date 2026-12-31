@@ -68,6 +68,18 @@ class SourceRowsTests(unittest.TestCase):
         self.assertEqual(names, {"שלום": {"EN": "Hello", "AR": "مرحبا"}})
         self.assertEqual(skipped, 5)
 
+    def test_translations_require_a_header_even_when_rows_may_be_short(self):
+        from zuzdata.build import Source, read_translations
+        table = self.root / "translations.txt"
+        for body, missing in (("", "trans_id, lang, translation"),
+                              ("trans_id,translation\nשלום,Hello\n", "lang"),
+                              ("lang,translation\n", "trans_id"),
+                              ("trans_id,lang\nשלום\n", "translation")):
+            with self.subTest(body=body):
+                table.write_text(body, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, rf"translations\.txt: missing column\(s\) {missing}$"):
+                    read_translations(Source(self.root))
+
     def test_translation_padding_is_trimmed_except_in_the_source_name(self):
         from zuzdata.build import Source, read_translations
         table = self.root / "translations.txt"
